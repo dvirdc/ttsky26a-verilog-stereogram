@@ -1,42 +1,58 @@
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
 
-# Tiny Tapeout Verilog Project Template
+# DVD Video Player — Tiny Tapeout VGA playback engine
 
-- [Read the documentation for project](docs/info.md)
+A DVD player split the way real players split it: a host owns the USB drive and
+the MPEG-2 decoder, and this chip owns everything from the compressed stream to
+the monitor — real-time video decode, VGA timing, letterbox, on-screen display
+and the transport state machine.
 
-## What is Tiny Tapeout?
+- [Project datasheet](docs/info.md)
+- [Host software: USB DVD drive → token stream](host/README.md)
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+```
+   USB DVD drive              Host (RP2040 / Raspberry Pi)              This chip              Monitor
+  ┌──────────────┐  USB MSC  ┌──────────────────────────────┐  SPI   ┌──────────────────────┐  ┌───────┐
+  │  /dev/sr0    │──────────▶│ UDF → VOB → MPEG-2 decode →  │───────▶│ SPI RX → FIFO →      │  │  VGA  │
+  │  UDF / VOB   │           │ 640×480 → 64 colours → RLE   │ 16-bit │ RLE decoder → OSD    │─▶│640×480│
+  └──────────────┘           └──────────────────────────────┘ tokens │ transport control    │  │ 60 Hz │
+                                  ▲   status / pacing                └──────────────────────┘  └───────┘
+                                  └───────────────────────────────────────────┘
+```
 
-To learn more and get started, visit https://tinytapeout.com.
+## What is on the chip
 
-## Set up your Verilog project
+| Block | What it does |
+|---|---|
+| `spi_rx.v` | SPI mode-0 receiver, 16-bit tokens, re-aligns on every chip select |
+| `token_fifo.v` | 16-entry token FIFO, flushed each frame, sticky overflow flag |
+| `rle_decoder.v` | Expands run-length tokens to pixels at 25 MHz with no frame buffer; every line resynchronises |
+| `vga_sync.v` | 640×480 @ 60 Hz timing, single clock domain via a pixel clock enable |
+| `osd.v` | Transport icon and progress bar over dimmed video |
+| `dvd_logo.v` | The bouncing DVD logo screensaver |
+| `player_ctrl.v` | Debounced buttons, no-disc/stopped/playing/paused state machine, control registers |
+| `project.v` | Colour bars, source select, letterbox, compositing, TinyVGA PMOD output |
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+## Try it without hardware
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+```bash
+make -C test                                    # 15 cocotb tests, ~2.5 minutes
+host/dvd_stream.py preview --source clip.mp4 --frames 3 --out-dir /tmp/preview
+```
 
-## Enable GitHub actions to build the results page
+`preview` runs the encoded tokens back through a model of `rle_decoder.v` and
+writes the exact picture the chip will produce. One of the cocotb tests pushes
+the same encoder output through the RTL and requires the two to agree.
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+## Try it with hardware
+
+Plug a TinyVGA PMOD into `uo_out` and power up: colour bars and a "no disc" icon.
+Pull `ui_in[7]` high and the DVD logo starts bouncing. No host required.
+
+For video, see [host/README.md](host/README.md).
 
 ## Resources
 
-- [FAQ](https://tinytapeout.com/faq/)
+- [Tiny Tapeout FAQ](https://tinytapeout.com/faq/)
 - [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
 - [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
-
-## What next?
-
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
