@@ -1,0 +1,16 @@
+# Shared cocotb driver: one testbench per invocation.
+#   TB       testbench module (also the file name)
+#   MODULE   python test module
+#   SOURCES  RTL files under test
+
+SIM             ?= icarus
+FST             ?= -fst
+TOPLEVEL_LANG   ?= verilog
+
+VERILOG_SOURCES  = $(SOURCES) $(PWD)/$(TB).v
+TOPLEVEL         = $(TB)
+COCOTB_TEST_MODULES = $(MODULE)
+SIM_BUILD        = sim_build/$(TB)
+COCOTB_RESULTS_FILE = results_$(TB).xml
+
+include $(shell cocotb-config --makefiles)/Makefile.sim

@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2025 dvirdc
 # SPDX-License-Identifier: Apache-2.0
-"""DVD -> Tiny Tapeout video-player token stream.
+"""DVD -> Icepi Zero video-player token stream.
 
 This is the host half of the player.  The chip cannot mount a disc or decode
 MPEG-2, so the host owns the USB DVD drive and does everything up to the point
 where pixels become cheap:
 
-    USB DVD drive -> ffmpeg (UDF/VOB demux, MPEG-2 decode, scale to 640x480)
-                  -> 64-colour quantisation
-                  -> per-scanline run-length encoding within a fixed budget
-                  -> 16-bit tokens over SPI -> the chip expands them to VGA
+    USB DVD drive -> ffmpeg (UDF/VOB demux, MPEG-2 decode, scale to 320x240)
+                  -> RGB332 quantisation
+                  -> per-scanline run-length encoding
+                  -> a .tts token file the FPGA reads back over USB
+
+The FPGA has a frame buffer, so there is no per-line timing deadline any more:
+the only budget is bytes per second across a full-speed USB link (~1 MB/s).
 
 Three modes:
 
-    encode    write the token stream to a file (for an RP2040 to play back)
+    encode    write the token stream to a .tts file to put on the media
     preview   decode the token stream the same way the hardware does and write
               PPM frames, so you can see exactly what the monitor will show
-    play      stream to /dev/spidevX.Y in real time (Raspberry Pi and friends)
+    rate      report the bit rate an encode would need across the USB link
 
 Examples
 --------
@@ -30,8 +33,8 @@ Examples
   # See what it will look like without any hardware
   ./dvd_stream.py preview --source movie.mp4 --frames 5 --out-dir /tmp/preview
 
-  # Play it on a Raspberry Pi wired to the chip
-  ./dvd_stream.py play --source /dev/sr0 --title 1 --spi 0.0
+  # Will it fit down a 12 Mbit/s full-speed link?
+  ./dvd_stream.py rate --source /dev/sr0 --title 1 --frames 120
 """
 
 import argparse
@@ -39,7 +42,6 @@ import os
 import struct
 import subprocess
 import sys
-import time
 
 try:
     import numpy as np
@@ -49,20 +51,20 @@ except ImportError:                                     # pragma: no cover
 # ---------------------------------------------------------------------------
 # Geometry and link budget
 # ---------------------------------------------------------------------------
-WIDTH, HEIGHT = 640, 480
-LETTERBOX_TOP, LETTERBOX_BOT = 60, 420      # 16:9 picture rows on a 4:3 frame
+# The frame buffer is 320x240 and the display doubles it to 640x480.
+WIDTH, HEIGHT = 320, 240
+LETTERBOX_TOP, LETTERBOX_BOT = 30, 210      # 16:9 picture rows on a 4:3 frame
 
-# The chip's token FIFO is 16 entries deep.  In "unpaced" mode the host sends a
-# continuous stream at a rate matched to the pixel rate and relies on the FIFO
-# to absorb the jitter within a line, so a whole line must fit inside it.  A
-# host that can watch the fifo_ready pin per line (RP2040 PIO) can use a much
-# larger budget - see host/README.md.
-FIFO_DEPTH = 16
-DEFAULT_BUDGET = 12                          # runs per line, unpaced mode
-PACED_BUDGET = 25                            # runs per line at 12.5 MHz SCLK
+# A frame buffer means runs per line are not rationed by the pixel clock any
+# more.  0 disables the budget entirely; set one only to hit a bit rate.
+DEFAULT_BUDGET = 0
+
+# Full-speed USB is 12 Mbit/s on the wire, and a bulk-only mass storage
+# transfer realistically sustains around 1 MB/s of that.
+USB_FS_BYTES_PER_SEC = 1_000_000
 
 # ---------------------------------------------------------------------------
-# Token encoding (must match src/rle_decoder.v)
+# Token encoding (must match rtl/video/rle_frame_decoder.v)
 # ---------------------------------------------------------------------------
 TOK_EOL = 0x0000
 TOK_EOF = 0x1000
@@ -80,12 +82,12 @@ CTRL_HOST_DISC = 0x40
 
 ST_NO_DISC, ST_STOPPED, ST_PLAYING, ST_PAUSED = 0, 1, 2, 3
 
-MAX_RUN = 512
+MAX_RUN = 128            # the RUN token carries a 7-bit length
 
 
 def tok_run(length, colour):
-    """RUN token: `length` (1..512) pixels of 6-bit `colour`."""
-    return 0x8000 | ((length - 1) << 6) | (colour & 0x3F)
+    """RUN token: `length` (1..128) pixels of RGB332 `colour`."""
+    return 0x8000 | ((length - 1) << 8) | (colour & 0xFF)
 
 
 def tok_regwr(addr, data):
@@ -144,19 +146,20 @@ def ffmpeg_command(source, title, fps, aspect, start, extra_filters):
 # Quantisation and run-length encoding
 # ---------------------------------------------------------------------------
 def quantise(frame):
-    """RGB24 -> the chip's 6-bit {B[1:0], G[1:0], R[1:0]} palette."""
-    q = (frame.astype(np.uint16) + 42) // 85          # 0..255 -> 0..3
-    np.clip(q, 0, 3, out=q)
-    return (q[:, :, 2] << 4) | (q[:, :, 1] << 2) | q[:, :, 0]
+    """RGB24 -> RGB332, the frame buffer's pixel format."""
+    r = (frame[:, :, 0].astype(np.uint16) * 7 + 127) // 255
+    g = (frame[:, :, 1].astype(np.uint16) * 7 + 127) // 255
+    b = (frame[:, :, 2].astype(np.uint16) * 3 + 127) // 255
+    return ((r << 5) | (g << 2) | b).astype(np.uint8)
 
 
 def colour_distance(a, b):
-    """Rough perceptual distance between 6-bit palette entries (vectorised)."""
+    """Rough perceptual distance between RGB332 entries (vectorised)."""
     a = a.astype(np.int16)
     b = b.astype(np.int16)
-    dr = (a & 3) - (b & 3)
-    dg = ((a >> 2) & 3) - ((b >> 2) & 3)
-    db = ((a >> 4) & 3) - ((b >> 4) & 3)
+    dr = (a >> 5) - (b >> 5)
+    dg = ((a >> 2) & 7) - ((b >> 2) & 7)
+    db = (a & 3) - (b & 3)
     return 3 * dr * dr + 6 * dg * dg + db * db
 
 
@@ -170,7 +173,7 @@ def _coalesce(lengths, colours):
 
 
 def encode_line(row, budget):
-    """Run-length encode one 640-pixel row into at most `budget` runs.
+    """Run-length encode one row into at most `budget` runs (0 = no cap).
 
     Runs are dropped cheapest-first: the cost of removing a run is its length
     times the colour error that removing it introduces, so thin near-matching
@@ -186,7 +189,7 @@ def encode_line(row, budget):
     lengths = np.diff(np.concatenate((starts, [len(row)]))).astype(np.int32)
     colours = row[starts]
 
-    while len(lengths) > budget:
+    while budget and len(lengths) > budget:
         cost = lengths[1:] * colour_distance(colours[1:], colours[:-1])
         excess = len(lengths) - budget
         victims = np.argsort(cost, kind="stable")[:excess] + 1
@@ -210,7 +213,7 @@ def encode_line(row, budget):
     return tokens
 
 
-def encode_frame(frame, aspect, budget, pad_to=None, progress=0, first=False):
+def encode_frame(frame, aspect, budget, progress=0, first=False):
     """One decoded RGB frame -> the token list for one VGA frame."""
     tokens = []
     if first:
@@ -231,8 +234,6 @@ def encode_frame(frame, aspect, budget, pad_to=None, progress=0, first=False):
         else:
             line = []                                  # letterbox bar
         line.append(TOK_EOL)
-        if pad_to is not None and len(line) < pad_to:
-            line += [TOK_NOP] * (pad_to - len(line))
         tokens += line
 
     tokens.append(TOK_EOF)
@@ -256,8 +257,8 @@ def decode_tokens(tokens, border=0):
         while pos < len(tokens):
             tok = tokens[pos]
             if tok & 0x8000:
-                length = ((tok >> 6) & 0x1FF) + 1
-                colour = tok & 0x3F
+                length = ((tok >> 8) & 0x7F) + 1
+                colour = tok & 0xFF
                 pos += 1
                 if x < WIDTH:
                     end = min(x + length, WIDTH)
@@ -273,9 +274,13 @@ def decode_tokens(tokens, border=0):
 
 
 def palette_to_rgb(img):
-    r = ((img & 3) * 85).astype(np.uint8)
-    g = (((img >> 2) & 3) * 85).astype(np.uint8)
-    b = (((img >> 4) & 3) * 85).astype(np.uint8)
+    """RGB332 -> RGB888, exactly as scanout.v expands it."""
+    r3 = (img >> 5) & 7
+    g3 = (img >> 2) & 7
+    b2 = img & 3
+    r = ((r3 << 5) | (r3 << 2) | (r3 >> 1)).astype(np.uint8)
+    g = ((g3 << 5) | (g3 << 2) | (g3 >> 1)).astype(np.uint8)
+    b = ((b2 << 6) | (b2 << 4) | (b2 << 2) | b2).astype(np.uint8)
     return np.dstack((r, g, b))
 
 
@@ -320,23 +325,26 @@ def cmd_titles(args):
 
 
 def cmd_encode(args):
-    pad_to = None if args.no_pad else args.budget + 1
     out = open(args.out, "wb")
     count = 0
     for frame in frames(args):
         if args.frames and count >= args.frames:
             break
         progress = int(255 * count / args.frames) if args.frames else 0
-        tokens = encode_frame(frame, args.aspect, args.budget, pad_to,
+        tokens = encode_frame(frame, args.aspect, args.budget,
                               progress, first=(count == 0))
         out.write(pack(tokens))
         count += 1
         if count % 30 == 0:
             print(f"\r{count} frames, {out.tell() / 1024:.0f} KiB", end="")
     out.close()
-    per_frame = (pad_to * HEIGHT + 5) if pad_to else None
-    print(f"\nwrote {args.out}: {count} frames"
-          + (f", {per_frame} tokens/frame (fixed)" if per_frame else ""))
+    size = os.path.getsize(args.out)
+    rate = size / count * args.fps if count else 0
+    print(f"\nwrote {args.out}: {count} frames, {size / 1024:.0f} KiB, "
+          f"{rate / 1000:.0f} kB/s at {args.fps} fps")
+    if rate > USB_FS_BYTES_PER_SEC:
+        print(f"  warning: above the ~{USB_FS_BYTES_PER_SEC // 1000} kB/s a "
+              f"full-speed link sustains; lower --fps or set --budget")
     return 0
 
 
@@ -347,7 +355,7 @@ def cmd_preview(args):
         if args.frames and count >= args.frames:
             break
         tokens = encode_frame(frame, args.aspect, args.budget,
-                              None, 0, first=(count == 0))
+                              0, first=(count == 0))
         img = decode_tokens(tokens)
         path = os.path.join(args.out_dir, f"frame{count:04d}.ppm")
         write_ppm(path, palette_to_rgb(img))
@@ -358,59 +366,33 @@ def cmd_preview(args):
     return 0
 
 
-def cmd_play(args):
-    try:
-        import spidev
-    except ImportError:
-        sys.exit("spidev is required for `play`: pip install spidev")
-
-    bus, dev = (int(x) for x in args.spi.split("."))
-    spi = spidev.SpiDev()
-    spi.open(bus, dev)
-    spi.max_speed_hz = args.sclk
-    spi.mode = 0
-
-    vblank = None
-    if args.vblank_chip is not None:
-        try:
-            import gpiod
-            chip = gpiod.Chip(args.vblank_chip)
-            vblank = chip.get_line(args.vblank_line)
-            vblank.request(consumer="ttdvd", type=gpiod.LINE_REQ_EV_RISING_EDGE)
-        except Exception as exc:                        # pragma: no cover
-            print(f"vblank sync unavailable ({exc}); free-running at "
-                  f"{args.fps} fps", file=sys.stderr)
-            vblank = None
-
-    pad_to = args.budget + 1
-    period = 1.0 / 60.0
-    next_frame = time.monotonic()
-    count = 0
-
+def cmd_rate(args):
+    """Measure what the encode would cost across the USB link."""
+    total, count, worst = 0, 0, 0
     for frame in frames(args):
-        tokens = encode_frame(frame, args.aspect, args.budget, pad_to,
-                              (count * 4) & 0xFF, first=(count == 0))
-        data = pack(tokens)
-
-        if vblank is not None:
-            vblank.event_wait(sec=1)
-            vblank.event_read()
-        else:
-            next_frame += period
-            delay = next_frame - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
-            else:
-                next_frame = time.monotonic()
-
-        # spidev caps a single transfer at `bufsiz` bytes (4096 by default;
-        # raise it with `spidev.bufsiz=65536` on the kernel command line).
-        for off in range(0, len(data), args.chunk):
-            spi.writebytes2(data[off:off + args.chunk])
+        if args.frames and count >= args.frames:
+            break
+        tokens = encode_frame(frame, args.aspect, args.budget,
+                              0, first=(count == 0))
+        size = 2 * len(tokens)
+        total += size
+        worst = max(worst, size)
         count += 1
 
-    spi.close()
-    print(f"played {count} frames")
+    if not count:
+        sys.exit("no frames decoded")
+
+    mean = total / count
+    rate = mean * args.fps
+    print(f"{count} frames at {args.fps} fps")
+    print(f"  mean {mean / 1024:6.1f} KiB/frame   peak {worst / 1024:6.1f} KiB")
+    print(f"  {rate / 1000:.0f} kB/s = {rate * 8 / 1e6:.2f} Mbit/s")
+    budget = USB_FS_BYTES_PER_SEC
+    print(f"  full-speed USB sustains about {budget // 1000} kB/s: "
+          f"{'FITS' if rate <= budget else 'TOO FAST'}")
+    if rate > budget:
+        print(f"  try --fps {max(1, int(args.fps * budget / rate))} "
+              f"or --budget 40")
     return 0
 
 
@@ -432,8 +414,8 @@ def main():
         p.add_argument("--aspect", choices=("4:3", "16:9"), default="16:9",
                        help="16:9 letterboxes the picture on chip")
         p.add_argument("--budget", type=int, default=DEFAULT_BUDGET,
-                       help=f"runs per scanline (default {DEFAULT_BUDGET}; "
-                            f"use {PACED_BUDGET} with a fifo_ready-paced host)")
+                       help="cap runs per scanline (0 = no cap); lower it to "
+                            "fit a tighter bit rate")
         p.add_argument("--frames", type=int, default=0,
                        help="stop after N frames (0 = all)")
         p.add_argument("--filter", action="append",
@@ -446,8 +428,6 @@ def main():
     p = sub.add_parser("encode", help="write a token stream file")
     common(p)
     p.add_argument("--out", required=True)
-    p.add_argument("--no-pad", action="store_true",
-                   help="do not pad lines to a fixed token count")
     p.set_defaults(func=cmd_encode)
 
     p = sub.add_parser("preview", help="render what the chip will display")
@@ -455,15 +435,9 @@ def main():
     p.add_argument("--out-dir", default="preview")
     p.set_defaults(func=cmd_preview)
 
-    p = sub.add_parser("play", help="stream over SPI in real time")
+    p = sub.add_parser("rate", help="report the bit rate an encode needs")
     common(p)
-    p.add_argument("--spi", default="0.0", help="spidev bus.device")
-    p.add_argument("--sclk", type=int, default=12_500_000)
-    p.add_argument("--chunk", type=int, default=4096)
-    p.add_argument("--vblank-chip", default=None,
-                   help="gpiochip holding the chip's vblank pin, e.g. gpiochip0")
-    p.add_argument("--vblank-line", type=int, default=17)
-    p.set_defaults(func=cmd_play)
+    p.set_defaults(func=cmd_rate)
 
     args = ap.parse_args()
     return args.func(args)

@@ -111,8 +111,15 @@ module rle_frame_decoder #(
                         pad_to_eof <= 1'b0;
                         state      <= S_PAD;
                     end else if (is_eof) begin
-                        pad_to_eof <= 1'b1;
-                        state      <= S_PAD;
+                        if ((x == 9'd0) && (y == 9'd0)) begin
+                            // The stream already described every line, so
+                            // there is nothing to pad - padding here would
+                            // erase the frame that was just written.
+                            frame_done <= 1'b1;
+                        end else begin
+                            pad_to_eof <= 1'b1;
+                            state      <= S_PAD;
+                        end
                     end else if (is_regwr) begin
                         reg_wr   <= 1'b1;
                         reg_addr <= tok_data[11:8];

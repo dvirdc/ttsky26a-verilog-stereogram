@@ -1,45 +1,23 @@
-# Makefile
-# See https://docs.cocotb.org/en/stable/quickstart.html for more info
+# Cocotb regression for the Icepi Zero DVD player.
+#
+#   make            run every testbench
+#   make usb_sie    USB serial interface engine only
+#   make video      decoder / frame buffer / scan-out only
 
-# defaults
-SIM ?= icarus
-FST ?= -fst # Use more efficient FST format
-TOPLEVEL_LANG ?= verilog
-SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v vga_sync.v spi_rx.v token_fifo.v rle_decoder.v osd.v dvd_logo.v player_ctrl.v
+.PHONY: all usb_sie video clean
 
-ifneq ($(GATES),yes)
+all: usb_sie video
 
-# RTL simulation:
-SIM_BUILD				= sim_build/rtl
-VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
+usb_sie:
+	$(MAKE) -f Makefile.tb TB=tb_usb_sie MODULE=test_usb_sie \
+	        SOURCES="../rtl/usb/usb_fs_sie.v"
 
-else
+video:
+	$(MAKE) -f Makefile.tb TB=tb_video MODULE=test_video \
+	        SOURCES="../rtl/video/video_timing.v ../rtl/video/framebuffer.v \
+	                 ../rtl/video/scanout.v ../rtl/video/rle_frame_decoder.v \
+	                 ../rtl/video/osd.v ../rtl/video/dvd_logo.v \
+	                 ../rtl/video/player_ctrl.v ../rtl/video/demo_source.v"
 
-# Gate level simulation:
-SIM_BUILD				= sim_build/gl
-COMPILE_ARGS    += -DGL_TEST
-COMPILE_ARGS    += -DFUNCTIONAL
-COMPILE_ARGS    += -DUSE_POWER_PINS
-COMPILE_ARGS    += -DSIM
-COMPILE_ARGS    += -DUNIT_DELAY=\#1
-VERILOG_SOURCES += $(PDK_ROOT)/sky130A/libs.ref/sky130_fd_sc_hd/verilog/primitives.v
-VERILOG_SOURCES += $(PDK_ROOT)/sky130A/libs.ref/sky130_fd_sc_hd/verilog/sky130_fd_sc_hd.v
-
-# this gets copied in by the GDS action workflow
-VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
-
-endif
-
-# Allow sharing configuration between design and testbench via `include`:
-COMPILE_ARGS 		+= -I$(SRC_DIR)
-
-# Include the testbench sources:
-VERILOG_SOURCES += $(PWD)/tb.v
-TOPLEVEL = tb
-
-# List test modules to run, separated by commas and without the .py suffix:
-COCOTB_TEST_MODULES = test
-
-# include cocotb's make rules to take care of the simulator setup
-include $(shell cocotb-config --makefiles)/Makefile.sim
+clean:
+	rm -rf sim_build results_*.xml *.fst __pycache__
