@@ -1,0 +1,67 @@
+# Icepi Zero (Lattice ECP5-25F, CABGA256) constraints for the DVD player.
+#
+# Pin sites are taken from the board support package
+# (https://github.com/cheyao/icepi-zero, gateware/v1.3/icepi-zero-v1_3.lpf).
+# Only the signals this design uses are constrained.
+
+SYSCONFIG CONFIG_IOVOLTAGE=3.3 COMPRESS_CONFIG=ON MCCLK_FREQ=62 MASTER_SPI_PORT=ENABLE SLAVE_SPI_PORT=DISABLE SLAVE_PARALLEL_PORT=DISABLE;
+
+BLOCK RESETPATHS;
+BLOCK ASYNCPATHS;
+
+# ---------------------------------------------------------------- clock ----
+LOCATE COMP "clk" SITE "M1";
+IOBUF  PORT "clk" IO_TYPE=LVCMOS33 PULLMODE=NONE;
+FREQUENCY PORT "clk" 50 MHZ;
+
+# ------------------------------------------------------------- buttons -----
+LOCATE COMP "button[0]" SITE "C4";
+IOBUF  PORT "button[0]" IO_TYPE=LVCMOS33 PULLMODE=UP DRIVE=4;
+LOCATE COMP "button[1]" SITE "C5";
+IOBUF  PORT "button[1]" IO_TYPE=LVCMOS33 PULLMODE=UP DRIVE=4;
+
+# ---------------------------------------------------------------- LEDs -----
+LOCATE COMP "led[0]" SITE "E13";
+IOBUF  PORT "led[0]" IO_TYPE=LVCMOS33 PULLMODE=DOWN DRIVE=4;
+LOCATE COMP "led[1]" SITE "D14";
+IOBUF  PORT "led[1]" IO_TYPE=LVCMOS33 PULLMODE=DOWN DRIVE=4;
+LOCATE COMP "led[2]" SITE "E12";
+IOBUF  PORT "led[2]" IO_TYPE=LVCMOS33 PULLMODE=DOWN DRIVE=4;
+LOCATE COMP "led[3]" SITE "C13";
+IOBUF  PORT "led[3]" IO_TYPE=LVCMOS33 PULLMODE=DOWN DRIVE=4;
+LOCATE COMP "led[4]" SITE "D13";
+IOBUF  PORT "led[4]" IO_TYPE=LVCMOS33 PULLMODE=DOWN DRIVE=4;
+
+# ------------------------------------------------------- GPDI / HDMI -------
+# Each pair is a true LVCMOS33D differential output: the design drives only
+# gpdi_dp[n] and the IO buffer generates gpdi_dn[n].
+LOCATE COMP "gpdi_dp[0]" SITE "R13";   # channel 0 - blue + sync
+IOBUF  PORT "gpdi_dp[0]" IO_TYPE=LVCMOS33D DRIVE=4;
+LOCATE COMP "gpdi_dn[0]" SITE "T14";
+IOBUF  PORT "gpdi_dn[0]" IO_TYPE=LVCMOS33D DRIVE=4;
+LOCATE COMP "gpdi_dp[1]" SITE "R15";   # channel 1 - green
+IOBUF  PORT "gpdi_dp[1]" IO_TYPE=LVCMOS33D DRIVE=4;
+LOCATE COMP "gpdi_dn[1]" SITE "T15";
+IOBUF  PORT "gpdi_dn[1]" IO_TYPE=LVCMOS33D DRIVE=4;
+LOCATE COMP "gpdi_dp[2]" SITE "P16";   # channel 2 - red
+IOBUF  PORT "gpdi_dp[2]" IO_TYPE=LVCMOS33D DRIVE=4;
+LOCATE COMP "gpdi_dn[2]" SITE "R16";
+IOBUF  PORT "gpdi_dn[2]" IO_TYPE=LVCMOS33D DRIVE=4;
+LOCATE COMP "gpdi_dp[3]" SITE "R12";   # channel 3 - TMDS clock
+IOBUF  PORT "gpdi_dp[3]" IO_TYPE=LVCMOS33D DRIVE=4;
+LOCATE COMP "gpdi_dn[3]" SITE "T13";
+IOBUF  PORT "gpdi_dn[3]" IO_TYPE=LVCMOS33D DRIVE=4;
+
+# ------------------------------------------------------------------ USB ----
+# Uncomment together with the usb ports on the top module once the host
+# controller is wired in; nextpnr rejects constraints on absent signals.
+# Port 0 is used as a full-speed host.  D+/D- go straight to FPGA pins; the
+# pull pins select the resistor network (host mode needs pull-downs).
+# LOCATE COMP "usb_dp" SITE "F15";
+# IOBUF  PORT "usb_dp" IO_TYPE=LVCMOS33 DRIVE=4 PULLMODE=NONE;
+# LOCATE COMP "usb_dn" SITE "E16";
+# IOBUF  PORT "usb_dn" IO_TYPE=LVCMOS33 DRIVE=4 PULLMODE=NONE;
+# LOCATE COMP "usb_pull_dp" SITE "G15";
+# IOBUF  PORT "usb_pull_dp" IO_TYPE=LVCMOS33 DRIVE=4 PULLMODE=NONE;
+# LOCATE COMP "usb_pull_dn" SITE "H14";
+# IOBUF  PORT "usb_pull_dn" IO_TYPE=LVCMOS33 DRIVE=4 PULLMODE=NONE;

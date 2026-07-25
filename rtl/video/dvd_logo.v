@@ -19,7 +19,7 @@ module dvd_logo (
     input  wire [9:0]  vcount,
 
     output wire        on,
-    output wire [5:0]  colour
+    output wire [7:0]  colour
 );
     localparam [9:0] LOGO_W = 10'd128;
     localparam [9:0] LOGO_H = 10'd64;
@@ -78,16 +78,16 @@ module dvd_logo (
     assign on = in_box && rowbits[4'd15 - col];
 
     // Colour cycle: 7 saturated colours, {BB,GG,RR}
-    reg [5:0] col_lut;
+    reg [7:0] col_lut;
     always @(*) begin
         case (cidx)
-            3'd1:    col_lut = 6'b000011;   // red
-            3'd2:    col_lut = 6'b001111;   // yellow
-            3'd3:    col_lut = 6'b001100;   // green
-            3'd4:    col_lut = 6'b111100;   // cyan
-            3'd5:    col_lut = 6'b110000;   // blue
-            3'd6:    col_lut = 6'b110011;   // magenta
-            default: col_lut = 6'b111111;   // white
+            3'd1:    col_lut = 8'hE0;   // red
+            3'd2:    col_lut = 8'hFC;   // yellow
+            3'd3:    col_lut = 8'h1C;   // green
+            3'd4:    col_lut = 8'h1F;   // cyan
+            3'd5:    col_lut = 8'h03;   // blue
+            3'd6:    col_lut = 8'hE3;   // magenta
+            default: col_lut = 8'hFF;   // white
         endcase
     end
 

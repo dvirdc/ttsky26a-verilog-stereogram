@@ -5,7 +5,7 @@
 
 // On-screen display: transport icon + playback progress bar.
 //
-// Drawn as a 32-pixel band across the bottom of the picture.  Inside the band
+// Drawn as a 32-pixel band across the bottom of the 640x480 picture.  Inside the band
 // the video is dimmed (each colour channel shifted right by one) so the OSD
 // stays readable over bright scenes, exactly like a consumer player.
 //
@@ -23,7 +23,7 @@ module osd (
 
     output wire       band,         // inside the OSD band -> dim the video
     output wire       draw,         // draw `colour` instead of the video
-    output wire [5:0] colour
+    output wire [7:0] colour
 );
     localparam [9:0] BAND_TOP = 10'd432;
     localparam [9:0] BAND_BOT = 10'd464;   // exclusive
@@ -87,7 +87,7 @@ module osd (
     // Composite
     // ---------------------------------------------------------------
     assign draw   = band && (icon_on || in_bar);
-    assign colour = (icon_on || bar_fill) ? 6'b111111    // white
-                                          : 6'b010101;   // dark grey track
+    assign colour = (icon_on || bar_fill) ? 8'hFF    // white
+                                          : 8'h92;   // dark grey track
 
 endmodule

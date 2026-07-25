@@ -18,7 +18,7 @@
 //                [4] test_pat    force the colour-bar test pattern  (0)
 //                [5] saver_en    bouncing logo while stopped        (1)
 //                [6] host_disc   host reports media loaded          (0)
-//   1  BORDER    [5:0] background colour for undescribed pixels     (0)
+//   1  BORDER    [7:0] RGB332 background colour for missing pixels   (0)
 //   2  PROGRESS  [7:0] position through the title, 0..255           (0)
 //   3  STATE     [1:0] force the transport state (host-driven play) (-)
 //   4  OSD_HOLD  [7:0] frames the OSD stays up after an event     (120)
@@ -43,7 +43,7 @@ module player_ctrl (
 
     output reg  [1:0] state,          // 0=no disc, 1=stopped, 2=playing, 3=paused
     output reg  [7:0] ctrl,
-    output reg  [5:0] border_colour,
+    output reg  [7:0] border_colour,
     output reg  [7:0] progress,
     output wire       osd_visible,
     output wire       next_req
@@ -112,7 +112,7 @@ module player_ctrl (
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             ctrl          <= 8'h21;    // video_en + saver_en
-            border_colour <= 6'd0;
+            border_colour <= 8'd0;
             progress      <= 8'd0;
             osd_hold      <= 8'd120;
             host_state_wr <= 1'b0;
@@ -126,7 +126,7 @@ module player_ctrl (
             if (reg_wr) begin
                 case (reg_addr)
                     4'd0: ctrl          <= reg_data;
-                    4'd1: border_colour <= reg_data[5:0];
+                    4'd1: border_colour <= reg_data;
                     4'd2: progress      <= reg_data;
                     4'd3: begin
                               host_state    <= reg_data[1:0];
